@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>bun scan</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;padding:16px 16px 40px;background:#0b0b0d;color:#e8e8ee;font:15px/1.5 system-ui,sans-serif}
+h1{font-size:1.15rem;margin:0 0 6px}
+p{margin:6px 0 12px;color:#b5b5c0}
+button{font:inherit;font-weight:600;padding:13px 18px;border:0;border-radius:12px;background:#9aa0ff;color:#0b0b0d;width:100%;margin:6px 0}
+button[disabled]{opacity:.5}
+button.alt{background:#23232b;color:#e8e8ee}
+#log{font:12px/1.5 ui-monospace,monospace;color:#9aa0ff;white-space:pre-wrap;margin:10px 0;min-height:1.5em}
+textarea{width:100%;box-sizing:border-box;height:46vh;background:#121216;color:#cfd0ff;border:1px solid #26262c;border-radius:10px;font:11px/1.4 ui-monospace,monospace;padding:10px}
+</style>
+</head>
+<body>
+<h1>bun scan</h1>
+<p>Reads the bun player's page and scripts through your site and picks out the lines about sandbox checks, popups and redirects. Tap <b>Scan</b>, wait for "done", then tap <b>Copy report</b> and paste it in the chat. Admin only.</p>
+<button id="go">Scan</button>
+<div id="log"></div>
+<textarea id="out" readonly placeholder="The report appears here"></textarea>
+<button id="copy" class="alt" disabled>Copy report</button>
+<script>
+(()=>{
+const EMBED='https://ani.pm/embed/ani/1/1/sub';
+const $=id=>document.getElementById(id);
+const log=m=>{$('log').textContent=m};
+const MAX_FILES=36;
+const PATTERNS=[
+ ['sandbox',/sandbox/ig],
+ ['frame checks',/frameElement|ancestorOrigins|window\.top|top\.location|parent\.location|self\s*!==?\s*top|top\s*!==?\s*self/g],
+ ['window.open',/window\.open|\.open\(["'`h]/g],
+ ['redirects',/location\.(?:href|replace|assign)\s*[=(]|location\s*=\s*["'`h]/g],
+ ['new-tab links',/target\s*[=:]\s*["']?_(?:blank|top|parent)/g],
+ ['popup words',/pop-?under|pop-?up|popads|adsterra|propeller|exoclick|juicyads|hilltopads|clickadu|adsbygoogle|googlesyndication|onclickads|monetag/ig],
+ ['app links',/intent:\/\/|market:\/\/|play\.google\.com\/store/g],
+ ['click handlers',/addEventListener\(\s*["'`](?:click|pointerdown|touchstart|mousedown)["'`]/g],
+ ['referrer / origin checks',/document\.referrer|location\.(?:hostname|host|origin)\s*[!=]==?|\.origin\s*[!=]==?/g]
+];
+async function peek(u){
+  const r=await fetch('/auth/peek?u='+encodeURIComponent(u),{credentials:'same-origin'});
+  if(!r.ok) throw new Error('worker said '+r.status+' '+(await r.text()).slice(0,80));
+  return r.json();
+}
+const abs=(u,b)=>{try{return new URL(u,b).href}catch(e){return ''}};
+function scriptUrls(text,base){
+  const set=new Set();
+  for(const m of text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)) set.add(abs(m[1],base));
+  for(const m of text.matchAll(/<link[^>]+rel=["']?(?:modulepreload|preload)["']?[^>]*href=["']([^"']+\.js[^"']*)["']/gi)) set.add(abs(m[1],base));
+  for(const m of text.matchAll(/(?:import\(|from\s*|import\s*)["'](\.{0,2}\/[^"']+\.js)["']/g)) set.add(abs(m[1],base));
+  return [...set].filter(u=>/^https:\/\/ani\.pm\//.test(u));
+}
+function hits(label,re,file,text,out){
+  let n=0;
+  for(const m of text.matchAll(re)){
+    const a=Math.max(0,m.index-110), b=Math.min(text.length,m.index+m[0].length+150);
+    const snip=text.slice(a,b).replace(/\s+/g,' ');
+    const key=label+snip.slice(60,120);
+    if(out.seen.has(key)) continue;
+    out.seen.add(key);
+    (out.by[label]=out.by[label]||[]).push(file+' @'+m.index+': …'+snip+'…');
+    if(++n>=5) break;
+  }
+}
+$('go').onclick=async()=>{
+  $('go').disabled=true;$('copy').disabled=true;$('out').value='';
+  const files=[];const seenUrl=new Set();const notes=[];
+  try{
+    log('Fetching the player page…');
+    const page=await peek(EMBED);
+    notes.push('PAGE status='+page.status+' type='+page.type+(page.disp?' disposition='+page.disp:'')+(page.note?' note='+page.note:'')+' length='+page.text.length);
+    files.push({name:'embed-page',text:page.text});
+    seenUrl.add(EMBED);
+    let queue=scriptUrls(page.text,page.url||EMBED);
+    // inline scripts count as part of the page already
+    while(queue.length&&files.length<MAX_FILES){
+      const u=queue.shift();
+      if(seenUrl.has(u)) continue; seenUrl.add(u);
+      log('Reading '+files.length+' / up to '+MAX_FILES+': '+u.replace('https://ani.pm',''));
+      try{
+        const f=await peek(u);
+        if(f.status>=400||!f.text){notes.push('SKIP '+u+' status='+f.status+(f.note?' '+f.note:''));continue}
+        files.push({name:u.replace('https://ani.pm',''),text:f.text});
+        for(const n of scriptUrls(f.text,u)) if(!seenUrl.has(n)) queue.push(n);
+      }catch(e){notes.push('FAIL '+u+' '+e.message)}
+    }
+    log('Searching…');
+    const out={by:{},seen:new Set()};
+    const hosts=new Set();
+    for(const f of files){
+      for(const [label,re] of PATTERNS) hits(label,re,f.name,f.text,out);
+      for(const m of f.text.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/ig)){const h=m[1].toLowerCase();if(h!=='ani.pm'&&!/^(www\.w3\.org|schemas|github\.com|reactjs\.org|fb\.me)/.test(h))hosts.add(h)}
+    }
+    let rep='BUN SCAN\n'+notes.join('\n')+'\nfiles read: '+files.map(f=>f.name+' ('+f.text.length+')').join(', ')+'\n';
+    rep+='\nOTHER HOSTS MENTIONED ('+hosts.size+'): '+[...hosts].slice(0,60).join(', ')+'\n';
+    for(const [label] of PATTERNS){
+      const list=out.by[label]||[];
+      rep+='\n## '+label+' ('+list.length+')\n'+list.join('\n')+'\n';
+    }
+    if(rep.length>24000) rep=rep.slice(0,24000)+'\n[cut]';
+    $('out').value=rep;$('copy').disabled=false;
+    log('done · '+files.length+' files · '+rep.length+' characters');
+  }catch(e){
+    log('stopped: '+e.message);
+    $('out').value='SCAN FAILED\n'+notes.join('\n')+'\n'+e.message;$('copy').disabled=false;
+  }finally{$('go').disabled=false}
+};
+$('copy').onclick=async()=>{
+  const t=$('out').value;
+  try{await navigator.clipboard.writeText(t);log('copied · paste it in the chat')}
+  catch(e){$('out').select();document.execCommand('copy');log('copied · paste it in the chat')}
+};
+})();
+</script>
+</body>
+</html>

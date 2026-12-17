@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Anibennie TV">
+  <defs>
+    <linearGradient id="g" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0%" stop-color="#2a2a38"/>
+      <stop offset="100%" stop-color="#111118"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <path d="M150 352l52-192h44l26 96 26-96h44l52 192h-46l-28-112-30 112h-36l-30-112-28 112z" fill="#f5f5f7"/>
+  <rect x="150" y="372" width="212" height="18" rx="9" fill="#7dd3fc"/>
+</svg>
